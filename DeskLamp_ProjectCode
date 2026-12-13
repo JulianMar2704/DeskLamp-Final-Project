@@ -1,0 +1,697 @@
+//Julian Cazarez-Valdez
+
+const int OFF = 0;
+const int IDLE = 1;
+const int ON = 2;
+const int ERROR = 3;
+
+int hours = 0;
+int minutes = 0;
+int seconds = 0;
+
+int previousLogState = -1;
+
+int currentState = OFF;
+
+int failedReading = 0;
+
+int potentiometerValue = 0;
+
+int brightness = 0;
+
+volatile bool startPressed = false;
+
+float distance = 0;
+
+const int distanceThreshold = 40;
+
+unsigned long lastReading = 0;
+
+unsigned long lastDisplay = 0;
+
+unsigned long lastLog = 0;
+
+const unsigned long displayInterval = 60000;
+
+int previousState = -1;
+
+void TWI_init(){
+
+  TWSR = 0x00;
+
+  TWBR = 72;
+
+  TWCR = 0x04;
+
+}
+
+bool TWI_wait(){
+
+  unsigned long startTime = millis();
+
+  while(!(TWCR & 0x80)){
+
+    if(millis() - startTime >= 25){
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TWI_start(){
+
+  TWCR = 0xA4;
+
+  if(!TWI_wait()){
+    return false;
+  }
+
+  unsigned char status = TWSR & 0xF8;
+
+  return status == 0x08 || status == 0x10;
+
+}
+
+void TWI_stop(){
+
+  TWCR = 0x94;
+
+  unsigned long startTime = millis();
+
+  while(TWCR & 0x10){
+
+    if(millis() - startTime >= 25){
+
+      TWCR = 0x00;
+      TWCR = 0x04;
+      break;
+
+    }
+  }
+}
+
+bool TWI_write(unsigned char data, unsigned char expectedStatus){
+
+  TWDR = data;
+
+  TWCR = 0x84;
+
+  if(!TWI_wait()){
+    return false;
+  }
+
+  return (TWSR & 0xF8) == expectedStatus;
+
+}
+
+int TWI_read(bool known){
+
+  if(known){
+    TWCR = 0xC4;
+  }
+
+  else{
+    TWCR = 0x84;
+  }
+
+  if(!TWI_wait()){
+    return -1;
+  }
+
+  unsigned char status = TWSR & 0xF8;
+
+  if(known && status != 0x50){
+    return -1;
+  }
+
+  if(!known && status != 0x58){
+    return -1;
+  }
+
+  return TWDR;
+
+}
+
+int BCDToDec(int value){
+  return((value >> 4) * 10) + (value & 0x0F);
+}
+
+int DecToBCD(int value){
+  return ((value / 10) << 4) | (value % 10);
+}
+
+bool readRTC(){
+
+  if(!TWI_start() || !TWI_write(0xD0, 0x18) ||
+  !TWI_write(0x00, 0x28) ||
+  !TWI_start() || !TWI_write(0xD1, 0x40)){
+
+    TWI_stop();
+    return false;
+  }
+
+  int rawSeconds = TWI_read(true);
+
+  int rawMinutes = TWI_read(true);
+
+  int rawHours = TWI_read(false);
+
+  TWI_stop();
+
+  if(rawSeconds == -1 || rawMinutes == -1 || rawHours == -1){
+    return false;
+  }
+
+  if(rawSeconds & 0x80){
+    return false;
+  }
+
+  if(rawHours & 0x40){
+    return false;
+  }
+
+  seconds = BCDToDec(rawSeconds & 0x7F);
+
+  minutes = BCDToDec(rawMinutes & 0x7F);
+
+  hours = BCDToDec(rawHours & 0x3F);
+
+  return true;
+
+}
+
+bool setRTC(int hour, int minute, int second){
+
+  bool success = TWI_start() &&
+    TWI_write(0xD0, 0x18) &&
+    TWI_write(0x00, 0x28) &&
+    TWI_write(DecToBCD(second), 0x28) &&
+    TWI_write(DecToBCD(minute), 0x28) &&
+    TWI_write(DecToBCD(hour), 0x28);
+
+  TWI_stop();
+
+  return success;
+
+}
+
+void UART_init(){
+
+  UCSR0A = 0x00;
+  UCSR0B = 0x08;
+  UCSR0C = 0x06;
+
+  UBRR0 = 103;
+
+}
+
+void UART_number(int number){
+
+  if(number >= 100){
+    UART_putChar((number / 100) + '0');
+  }
+
+  if(number >= 10){
+    UART_putChar(((number / 10) % 10) + '0');
+  }
+
+  UART_putChar((number % 10) + '0');
+
+}
+
+void UART_twoDigits(int number){
+
+  UART_putChar((number / 10) + '0');
+
+  UART_putChar((number % 10) + '0');
+
+}
+
+void printTime(){
+
+  UART_twoDigits(hours);
+
+  UART_putChar(':');
+
+  UART_twoDigits(minutes);
+
+  UART_putChar(':');
+
+  UART_twoDigits(seconds);
+
+}
+
+void logData(){
+
+  if(readRTC()){
+    printTime();
+  }
+
+  else{
+    UART_print("RTC ERROR");
+  }
+
+  UART_print(" | STATE: ");
+
+  switch(currentState){
+
+    case OFF:
+      UART_print("OFF");
+      break;
+
+    case IDLE:
+      UART_print("IDLE");
+      break;
+
+    case ON:
+      UART_print("ON");
+      break;
+
+    case ERROR:
+      UART_print("ERROR");
+      break;
+
+  }
+
+  if(currentState == IDLE || currentState == ON){
+
+    UART_print(" | DIST: ");
+
+    if(distance < 2){
+      UART_print("INVALID");
+    }
+
+    else{
+
+      UART_number((int)distance);
+      UART_print(" cm");
+
+    }
+
+  }
+
+  if(currentState == ON){
+
+    UART_print(" | BRIGHTNESS: ");
+    UART_number(brightness * 100 / 255);
+    UART_print("%");
+
+  }
+
+  UART_print("\r\n");
+
+}
+
+void UART_putChar(unsigned char character){
+
+  while(!(UCSR0A & 0x20)){}
+
+  UDR0 = character;
+
+}
+
+void UART_print(const char* text){
+
+  while(*text != '\0'){
+
+    UART_putChar(*text);
+    text++;
+
+  }
+}
+
+void startISR(){
+
+  startPressed = true;
+
+}
+
+float getDistance(){
+
+  PORTA |= 0x40;
+
+  unsigned long triggerTime = micros();
+
+  while(micros() - triggerTime < 12){}
+
+  PORTA &= 0xBF;
+
+  unsigned long timeout = micros();
+
+  while(!(PINA & 0x80)){
+
+    if(micros() - timeout > 30000){
+
+      return -1;
+
+    }
+  }
+
+  unsigned long startTime = micros();
+
+  while(PINA & 0x80){
+
+    if(micros() - startTime > 30000){
+
+      return -1;
+
+    }
+  }
+
+  unsigned long duration = micros() - startTime;
+
+  float measuredDistance = duration / 58.0;
+
+  if(measuredDistance < 2){
+
+    return -1;
+
+  }
+
+  if(measuredDistance > 400){
+
+    return -1;
+
+  }
+
+  return measuredDistance;
+
+}
+
+int readPotentiometer(){
+
+  ADCSRA |= 0x40;
+
+  while(ADCSRA & 0x40);
+
+  return ADC;
+}
+
+void waitMicroseconds(unsigned long duration){
+
+  unsigned long startTime = micros();
+
+  while(micros() - startTime < duration){}
+
+}
+
+void lcdNibble(unsigned char data){
+
+  PORTC &= 0xF0;
+
+  if(data & 0x01){
+    PORTC |= 0x08;
+  }
+
+  if(data & 0x02){
+    PORTC |= 0x04;
+  }
+
+  if(data & 0x04){
+    PORTC |= 0x02;
+  }
+
+  if(data & 0x08){
+    PORTC |= 0x01;
+  }
+
+  PORTC |= 0x10;
+
+  waitMicroseconds(2);
+
+  PORTC &= 0xEF;
+
+  waitMicroseconds(50);
+
+}
+
+void lcdCommand(unsigned char command){
+
+  PORTC &= 0xDF;
+
+  lcdNibble(command >> 4);
+  lcdNibble(command & 0x0F);
+
+  waitMicroseconds(2000);
+
+}
+
+void lcdCharacter(unsigned char character){
+
+  PORTC |= 0x20;
+
+  lcdNibble(character >> 4);
+  lcdNibble(character & 0x0F);
+
+}
+
+void lcdPrint(const char* text){
+
+  while(*text != '\0'){
+
+    lcdCharacter(*text);
+    text++;
+
+  }
+}
+
+void lcdNumber(int number){
+
+  if(number >= 100){
+    lcdCharacter((number / 100) + '0');
+  }
+
+  if(number >= 10){
+    lcdCharacter(((number / 10) % 10) + '0');
+  }
+
+  lcdCharacter((number % 10) + '0');
+}
+
+void updateLCD(){
+
+  lcdCommand(0x01);
+
+  lcdCommand(0x80);
+
+  switch(currentState){
+
+    case OFF:
+      lcdPrint("STATE: OFF"); 
+      break;
+
+    case IDLE:
+      lcdPrint("STATE: IDLE");
+      break;
+
+    case ON:
+      lcdPrint("STATE: ON");
+      break;
+
+    case ERROR:
+      lcdPrint("STATE: ERROR");
+      break;  
+
+  }
+
+  lcdCommand(0xC0);
+
+  if(currentState == OFF){
+    lcdPrint("SYSTEM OFF");
+  }
+
+  else if(currentState == ERROR){
+    lcdPrint("SYSTEM ERROR");
+  }
+
+  else if(distance <= 0){
+    lcdPrint("NO READINGS");
+  }
+
+  else{
+
+    lcdPrint("DIST: ");
+
+    lcdNumber((int)distance);
+
+    lcdPrint(" cm");
+
+  }
+}
+
+void lcdIn(){
+
+  DDRC |= 0x3F;
+
+  PORTC &= 0xC0;
+
+  waitMicroseconds(50000);
+
+  lcdNibble(0x03);
+  waitMicroseconds(5000);
+
+  lcdNibble(0x03);
+  waitMicroseconds(200);
+
+  lcdNibble(0x03);
+  waitMicroseconds(200);
+
+  lcdNibble(0x02);
+
+  lcdCommand(0x28);
+  lcdCommand(0x0C);
+  lcdCommand(0x06);
+  lcdCommand(0x01);
+
+}
+
+void setup() {
+
+  DDRA |= 0x0F;
+  DDRA &= 0xCF;
+  PORTA |= 0x30;
+
+  DDRA |= 0x40;
+  DDRA &= 0x7F;
+  PORTA &= 0xBF;
+  PORTA &= 0x7F;
+
+  DDRE &= 0xEF;
+  PORTE |= 0x10;
+
+  DDRH |= 0x08;
+
+  DDRF &= 0xFE;
+  PORTF &= 0xFE;
+
+  ADMUX = 0x40;
+  ADCSRA = 0x87;
+  ADCSRB = 0x00;
+
+  TCCR4A = 0x81;
+  TCCR4B = 0x03;
+
+  OCR4A = 0;
+
+  TWI_init();
+
+  UART_init();
+
+  lcdIn();
+
+  //setRTC(21, 50, 0);
+
+  attachInterrupt(digitalPinToInterrupt(2), startISR, FALLING);
+
+}
+
+void loop() {
+  
+  noInterrupts();
+
+  bool start = startPressed;
+
+  startPressed = false;
+
+  interrupts();
+
+  if(!(PINA & 0x20)){
+    currentState = OFF;
+  }
+
+  else if(!(PINA & 0x010)){
+    currentState = OFF;
+  }
+
+  else if(start && currentState == OFF){
+    currentState = IDLE;
+  }
+
+  if(currentState == IDLE || currentState == ON){
+
+    if(millis() - lastReading >= 200){
+      distance = getDistance();
+
+      lastReading = millis();
+
+      if(distance == -1){
+        failedReading++;
+
+        if(failedReading >= 3){
+          currentState = ERROR;
+        }
+      }
+
+      else{
+        failedReading = 0;
+
+        if(distance <= distanceThreshold){
+          currentState = ON;
+        }
+        else{
+          currentState = IDLE;
+        }
+      }
+    }
+  }
+  
+  else{
+    failedReading = 0;
+  }
+
+    PORTA &= 0xF0;
+
+  switch(currentState){
+    case OFF:
+      PORTA |= 0x02;
+      break;
+
+    case IDLE:
+      PORTA |= 0x08;
+      break;
+
+    case ON:
+      PORTA |= 0x01;
+      break;
+
+    case ERROR:
+      PORTA |= 0x04;
+      break;
+  }
+
+  if(currentState == ON){
+
+    potentiometerValue = readPotentiometer();
+
+    brightness = potentiometerValue / 4;
+
+    OCR4A = brightness;
+
+  }
+  else{
+    OCR4A = 0;
+  } 
+
+  if(currentState != previousState ||
+    millis() - lastDisplay >= displayInterval){
+
+    updateLCD();
+
+    previousState = currentState;
+
+    lastDisplay = millis();
+
+}
+
+if(currentState != previousLogState ||
+   millis() - lastLog >= 60000){
+
+  logData();
+
+  previousLogState = currentState;
+
+  lastLog = millis();
+
+}
+
+}
