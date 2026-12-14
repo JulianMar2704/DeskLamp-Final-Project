@@ -10,13 +10,9 @@ int minutes = 0;
 int seconds = 0;
 
 int previousLogState = -1;
-
 int currentState = OFF;
-
 int failedReading = 0;
-
 int potentiometerValue = 0;
-
 int brightness = 0;
 
 volatile bool startPressed = false;
@@ -26,11 +22,8 @@ float distance = 0;
 const int distanceThreshold = 40;
 
 unsigned long lastReading = 0;
-
 unsigned long lastDisplay = 0;
-
 unsigned long lastLog = 0;
-
 const unsigned long displayInterval = 60000;
 
 int previousState = -1;
@@ -200,7 +193,6 @@ void UART_init(){
   UCSR0A = 0x00;
   UCSR0B = 0x08;
   UCSR0C = 0x06;
-
   UBRR0 = 103;
 
 }
@@ -222,7 +214,6 @@ void UART_number(int number){
 void UART_twoDigits(int number){
 
   UART_putChar((number / 10) + '0');
-
   UART_putChar((number % 10) + '0');
 
 }
@@ -230,13 +221,9 @@ void UART_twoDigits(int number){
 void printTime(){
 
   UART_twoDigits(hours);
-
   UART_putChar(':');
-
   UART_twoDigits(minutes);
-
   UART_putChar(':');
-
   UART_twoDigits(seconds);
 
 }
@@ -693,5 +680,4 @@ if(currentState != previousLogState ||
   lastLog = millis();
 
 }
-
 }
